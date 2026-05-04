@@ -1,5 +1,5 @@
 import { buildInputMessages, getQueueDepth, rememberTurn } from './session.js';
-import { logLatency, stageDurationMs } from './metrics.js';
+import { logLatency, nowMs, stageDurationMs } from './metrics.js';
 import { sendError, sendEvent, ServerEvents } from './protocol.js';
 import { streamAssistantResponse, transcribeAudio } from './openai.js';
 

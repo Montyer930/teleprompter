@@ -45,6 +45,14 @@ const pipeline = new RealtimePipeline({
   emitState,
 });
 
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason);
+});
+
+process.on('uncaughtException', (error) => {
+  console.error('[uncaughtException]', error);
+});
+
 wss.on('connection', (ws) => {
   const session = createSession(ws);
   emitState(session);
@@ -144,6 +152,18 @@ wss.on('connection', (ws) => {
   ws.on('error', (error) => {
     console.error('[ws:error]', error.message);
   });
+});
+
+server.on('error', (error) => {
+  if (error.code === 'EADDRINUSE') {
+    console.error(
+      `Puerto ${config.port} en uso. Cierra el proceso previo o cambia PORT en .env.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  console.error('[server:error]', error);
 });
 
 server.listen(config.port, () => {

@@ -39,6 +39,12 @@ npm install
 npm run dev
 ```
 
+Modo con autoreload (opcional):
+
+```bash
+npm --workspace backend run dev:watch
+```
+
 4. Abrir:
 
 ```text

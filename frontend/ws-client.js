@@ -87,7 +87,14 @@ export class WSClient extends EventTarget {
     return true;
   }
 
-  sendUtterance({ utteranceId, mime, durationMs, capturedAtMs, audioBuffer }) {
+  sendUtterance({
+    utteranceId,
+    mime,
+    source = 'microphone',
+    durationMs,
+    capturedAtMs,
+    audioBuffer,
+  }) {
     if (!this.isOpen()) {
       return false;
     }
@@ -95,6 +102,7 @@ export class WSClient extends EventTarget {
     this.send('audio.meta', {
       utteranceId,
       mime,
+      source,
       durationMs,
       capturedAtMs,
     });

@@ -6,6 +6,8 @@ import { WSClient } from './ws-client.js';
 const listenToggle = document.getElementById('listenToggle');
 const pttToggle = document.getElementById('pttToggle');
 const clearOverlay = document.getElementById('clearOverlay');
+const connectInterview = document.getElementById('connectInterview');
+const sourceBadge = document.getElementById('sourceBadge');
 
 const overlay = new OverlayView({
   outputEl: document.getElementById('streamOutput'),
@@ -23,14 +25,47 @@ const state = {
   listening: false,
   pttEnabled: false,
   queueDepth: 0,
+  source: 'microphone',
 };
+
+function sourceLabel(source) {
+  if (source === 'interview_tab') {
+    return 'Interview Tab';
+  }
+
+  if (source === 'mic_fallback') {
+    return 'Mic Fallback';
+  }
+
+  return 'Mic';
+}
 
 function render() {
   listenToggle.textContent = state.listening ? 'Stop Listening' : 'Start Listening';
   listenToggle.classList.toggle('active', state.listening);
 
   pttToggle.textContent = state.pttEnabled ? 'PTT: On' : 'PTT: Off';
+  if (state.source === 'interview_tab' && state.pttEnabled) {
+    pttToggle.textContent = 'PTT: On (inactive en tab)';
+  }
   pttToggle.classList.toggle('active', state.pttEnabled);
+
+  connectInterview.classList.toggle('active', state.source === 'interview_tab');
+  connectInterview.textContent =
+    state.source === 'interview_tab'
+      ? 'Audio de entrevista conectado'
+      : 'Conectar audio de entrevista';
+
+  sourceBadge.textContent = `Source: ${sourceLabel(state.source)}`;
+  sourceBadge.classList.remove('interview', 'fallback');
+
+  if (state.source === 'interview_tab') {
+    sourceBadge.classList.add('interview');
+  }
+
+  if (state.source === 'mic_fallback') {
+    sourceBadge.classList.add('fallback');
+  }
 
   hotkeys.setPttEnabled(state.pttEnabled);
 
@@ -53,7 +88,7 @@ async function setListening(enabled) {
     try {
       await audio.ensureReady();
     } catch (error) {
-      overlay.setHint(`Error de microfono: ${error.message}`);
+      overlay.setHint(`Error de audio: ${error.message}`);
       return;
     }
   }
@@ -63,7 +98,7 @@ async function setListening(enabled) {
   wsClient.send('control.listen', { enabled });
 
   if (enabled) {
-    overlay.setHint('Escuchando... habla y haz pausas cortas para enviar');
+    overlay.setHint('Escuchando entrevista... pausas cortas para responder rapido');
   } else {
     overlay.setHint('Escucha detenida');
   }
@@ -77,7 +112,11 @@ function setPttEnabled(enabled) {
   wsClient.send('control.mode', { pttEnabled: enabled });
 
   if (enabled) {
-    overlay.setHint('PTT activo: manten Space para hablar');
+    if (state.source === 'interview_tab') {
+      overlay.setHint('PTT activo pero inactivo mientras la fuente es Interview Tab');
+    } else {
+      overlay.setHint('PTT activo: manten Space para hablar');
+    }
   } else {
     overlay.setHint('Modo continuo con VAD activo');
   }
@@ -90,6 +129,22 @@ function setPttPressed(pressed) {
   wsClient.send('control.ptt', { pressed });
 }
 
+async function connectInterviewAudio() {
+  try {
+    const result = await audio.connectInterviewAudio();
+
+    if (result.fallback) {
+      overlay.setHint('No hubo audio de pestana. Se activo Mic Fallback.');
+    } else {
+      overlay.setHint('Audio de entrevista conectado. Presiona Start Listening para comenzar.');
+    }
+  } catch (error) {
+    overlay.setHint(`No se pudo conectar audio de entrevista: ${error.message}`);
+  }
+
+  render();
+}
+
 listenToggle.addEventListener('click', () => {
   setListening(!state.listening);
 });
@@ -100,6 +155,10 @@ pttToggle.addEventListener('click', () => {
 
 clearOverlay.addEventListener('click', () => {
   overlay.clear();
+});
+
+connectInterview.addEventListener('click', () => {
+  connectInterviewAudio();
 });
 
 hotkeys.addEventListener('toggle-listen', () => {
@@ -128,6 +187,28 @@ audio.addEventListener('utterance', (event) => {
   if (!sent) {
     overlay.setHint('WS desconectado: audio descartado');
   }
+});
+
+audio.addEventListener('sourcechange', (event) => {
+  state.source = event.detail.source;
+
+  if (state.source === 'interview_tab') {
+    overlay.setHint('Fuente activa: Interview Tab');
+  } else if (state.source === 'mic_fallback') {
+    overlay.setHint('Fuente activa: Mic Fallback');
+  } else {
+    overlay.setHint('Fuente activa: Mic');
+  }
+
+  render();
+});
+
+audio.addEventListener('notice', (event) => {
+  overlay.setHint(event.detail.message);
+});
+
+audio.addEventListener('error', (event) => {
+  overlay.setHint(event.detail.message);
 });
 
 wsClient.addEventListener('status', (event) => {
@@ -165,6 +246,10 @@ wsClient.addEventListener('message', (event) => {
 
     case 'assistant.delta':
       overlay.appendDelta(payload.responseId, payload.textDelta || '');
+      break;
+
+    case 'assistant.skipped':
+      overlay.setHint(`Entrada omitida (${payload.reason}): ${payload.text || 'sin texto'}`);
       break;
 
     case 'assistant.done':

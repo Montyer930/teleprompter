@@ -69,6 +69,27 @@ body {
   color: var(--warn);
 }
 
+.source-badge {
+  margin: 0.35rem 0 0;
+  display: inline-block;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid #32425f;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  color: #d5def2;
+  background: rgba(15, 19, 30, 0.88);
+}
+
+.source-badge.interview {
+  border-color: #2f9b87;
+  color: #7cf0d5;
+}
+
+.source-badge.fallback {
+  border-color: #b7862d;
+  color: #ffd08a;
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;

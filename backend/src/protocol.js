@@ -10,6 +10,7 @@ export const ServerEvents = Object.freeze({
   TRANSCRIPT_FINAL: 'transcript.final',
   ASSISTANT_START: 'assistant.start',
   ASSISTANT_DELTA: 'assistant.delta',
+  ASSISTANT_SKIPPED: 'assistant.skipped',
   ASSISTANT_DONE: 'assistant.done',
   ERROR: 'error',
 });

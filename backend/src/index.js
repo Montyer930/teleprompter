@@ -10,7 +10,14 @@ import { createSession, getQueueDepth } from './session.js';
 validateConfig();
 
 const app = express();
-app.use(express.static(config.frontendDir));
+app.use(
+  express.static(config.frontendDir, {
+    etag: false,
+    setHeaders: (res) => {
+      res.setHeader('Cache-Control', 'no-store, max-age=0');
+    },
+  }),
+);
 
 app.get('/health', (_req, res) => {
   res.json({
@@ -79,6 +86,7 @@ wss.on('connection', (ws) => {
       pipeline.enqueueUtterance(session, {
         utteranceId: meta.utteranceId,
         mime: meta.mime,
+        source: meta.source,
         durationMs: meta.durationMs,
         capturedAtMs: meta.capturedAtMs,
         audioBuffer: Buffer.from(rawData),
@@ -118,21 +126,36 @@ wss.on('connection', (ws) => {
       }
 
       case ClientEvents.AUDIO_META: {
-        const allowedMime = new Set([
-          'audio/webm',
-          'audio/webm;codecs=opus',
-          'audio/mp4',
-          'video/mp4',
+        const allowedSource = new Set([
+          'interview_tab',
+          'microphone',
+          'mic_fallback',
         ]);
+        const normalizedMime = String(payload.mime || '').toLowerCase();
+        const mimeAllowed =
+          normalizedMime.startsWith('audio/webm') ||
+          normalizedMime.startsWith('video/webm') ||
+          normalizedMime.startsWith('audio/mp4') ||
+          normalizedMime.startsWith('video/mp4');
 
-        if (!payload.utteranceId || !allowedMime.has(payload.mime)) {
-          sendError(ws, 'BAD_AUDIO_META', 'audio.meta invalido', false);
+        if (
+          !payload.utteranceId ||
+          !mimeAllowed ||
+          !allowedSource.has(payload.source)
+        ) {
+          sendError(
+            ws,
+            'BAD_AUDIO_META',
+            `audio.meta invalido (mime=${normalizedMime || 'none'}, source=${payload.source || 'none'})`,
+            false,
+          );
           return;
         }
 
         session.pendingMeta = {
           utteranceId: payload.utteranceId,
           mime: payload.mime,
+          source: payload.source,
           durationMs: Number(payload.durationMs) || 0,
           capturedAtMs: Number(payload.capturedAtMs) || Date.now(),
         };

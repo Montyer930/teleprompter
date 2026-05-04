@@ -27,16 +27,78 @@ function computeRms(analyser, timeDomainData) {
   return Math.sqrt(sumSquares / timeDomainData.length);
 }
 
+function stopTracks(stream) {
+  if (!stream) {
+    return;
+  }
+
+  stream.getTracks().forEach((track) => {
+    try {
+      track.stop();
+    } catch {
+      // Ignore stop failures.
+    }
+  });
+}
+
+function buildRecorderMimeCandidates(stream) {
+  const hasVideo = stream.getVideoTracks().length > 0;
+
+  if (hasVideo) {
+    return [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/webm',
+      'video/mp4',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+    ];
+  }
+
+  return [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'video/webm',
+    'video/mp4',
+  ];
+}
+
+function createRecorder(stream) {
+  const candidates = buildRecorderMimeCandidates(stream);
+
+  for (const mimeType of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported?.(mimeType) === false) {
+        continue;
+      }
+
+      return new MediaRecorder(stream, { mimeType });
+    } catch {
+      // try next mime
+    }
+  }
+
+  return new MediaRecorder(stream);
+}
+
 export class AudioEngine extends EventTarget {
   constructor({ vadSilenceMs = 450 } = {}) {
     super();
     this.vadSilenceMs = vadSilenceMs;
     this.mimeType = pickMimeType();
 
-    this.stream = null;
+    this.microphoneStream = null;
+    this.interviewStream = null;
+    this.currentStream = null;
+    this.source = 'microphone';
+
     this.audioContext = null;
+    this.sourceNode = null;
     this.analyser = null;
     this.timeDomainData = null;
+
     this.recorder = null;
     this.activeMimeType = this.mimeType || 'audio/webm';
 
@@ -59,38 +121,55 @@ export class AudioEngine extends EventTarget {
   }
 
   async ensureReady() {
-    if (this.stream) {
+    if (this.currentStream) {
       return;
     }
 
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Tu navegador no soporta captura de micrófono (getUserMedia).');
+    await this.ensureMicrophoneStream();
+    this.activateStream(this.microphoneStream, 'microphone');
+  }
+
+  async connectInterviewAudio() {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error('Tu navegador no soporta captura de pestana con audio. Usa Chrome o Edge desktop.');
     }
 
     if (!window.MediaRecorder) {
-      throw new Error('Tu navegador no soporta MediaRecorder. Usa Chrome/Edge/Firefox actual.');
+      throw new Error('Tu navegador no soporta MediaRecorder.');
     }
 
-    const constraints = {
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: true,
+    });
+
+    const audioTrack = stream.getAudioTracks()[0];
+    if (!audioTrack) {
+      stopTracks(stream);
+      await this.switchToMicFallback('No se detecto audio compartido en la pestana.');
+      return {
+        source: 'mic_fallback',
+        fallback: true,
+      };
+    }
+
+    this.setInterviewStream(stream);
+    this.activateStream(stream, 'interview_tab');
+
+    return {
+      source: 'interview_tab',
+      fallback: false,
     };
+  }
 
-    this.stream = await navigator.mediaDevices.getUserMedia(constraints);
-
-    this.audioContext = new AudioContext();
-    const source = this.audioContext.createMediaStreamSource(this.stream);
-
-    this.analyser = this.audioContext.createAnalyser();
-    this.analyser.fftSize = 2048;
-    this.timeDomainData = new Uint8Array(this.analyser.fftSize);
-
-    source.connect(this.analyser);
-
-    this.vadTimer = setInterval(() => this.tickVad(), 60);
+  async switchToMicFallback(reason = 'Audio de entrevista no disponible. Usando microfono.') {
+    await this.ensureMicrophoneStream();
+    this.activateStream(this.microphoneStream, 'mic_fallback');
+    this.dispatchEvent(
+      new CustomEvent('notice', {
+        detail: { message: reason },
+      }),
+    );
   }
 
   setListening(enabled) {
@@ -102,13 +181,24 @@ export class AudioEngine extends EventTarget {
       return;
     }
 
-    if (!this.pttEnabled) {
+    if (!this.currentStream) {
+      return;
+    }
+
+    if (!this.isPttBlocking()) {
       this.startRecorder();
     }
   }
 
   setPttEnabled(enabled) {
     this.pttEnabled = enabled;
+
+    if (this.isPttBlockedBySource()) {
+      if (this.listening && !this.recorder) {
+        this.startRecorder();
+      }
+      return;
+    }
 
     if (enabled) {
       this.stopRecorder({ emit: false, reason: 'ptt_enabled' });
@@ -124,7 +214,7 @@ export class AudioEngine extends EventTarget {
   setPttPressed(pressed) {
     this.pttPressed = pressed;
 
-    if (!this.listening || !this.pttEnabled) {
+    if (!this.listening || !this.pttEnabled || this.isPttBlockedBySource()) {
       return;
     }
 
@@ -136,38 +226,159 @@ export class AudioEngine extends EventTarget {
     this.stopRecorder({ emit: true, reason: 'ptt_release' });
   }
 
-  startRecorder() {
-    if (!this.stream) {
+  async ensureMicrophoneStream() {
+    if (this.microphoneStream) {
       return;
     }
 
-    if (this.recorder && this.recorder.state === 'recording') {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Tu navegador no soporta captura de microfono (getUserMedia).');
+    }
+
+    if (!window.MediaRecorder) {
+      throw new Error('Tu navegador no soporta MediaRecorder. Usa Chrome/Edge/Firefox actual.');
+    }
+
+    const constraints = {
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    };
+
+    this.microphoneStream = await navigator.mediaDevices.getUserMedia(constraints);
+  }
+
+  setInterviewStream(stream) {
+    if (this.interviewStream && this.interviewStream !== stream) {
+      stopTracks(this.interviewStream);
+    }
+
+    this.interviewStream = stream;
+
+    const onInterviewStopped = () => {
+      if (this.interviewStream !== stream) {
+        return;
+      }
+
+      this.switchToMicFallback('Captura de entrevista finalizada. Volviendo a microfono.').catch(
+        (error) => {
+          this.dispatchEvent(
+            new CustomEvent('error', {
+              detail: { message: error.message || String(error) },
+            }),
+          );
+        },
+      );
+    };
+
+    stream.getTracks().forEach((track) => {
+      track.addEventListener('ended', onInterviewStopped, { once: true });
+    });
+  }
+
+  activateStream(stream, source) {
+    if (!stream) {
+      return;
+    }
+
+    this.currentStream = stream;
+    this.source = source;
+
+    this.attachAnalyser(stream);
+
+    if (this.listening) {
+      this.stopRecorder({ emit: false, reason: 'source_switch' });
+      if (!this.isPttBlocking()) {
+        this.startRecorder();
+      }
+    }
+
+    this.dispatchEvent(
+      new CustomEvent('sourcechange', {
+        detail: { source },
+      }),
+    );
+  }
+
+  attachAnalyser(stream) {
+    if (!this.audioContext) {
+      this.audioContext = new AudioContext();
+    }
+
+    if (this.sourceNode) {
+      try {
+        this.sourceNode.disconnect();
+      } catch {
+        // Ignore disconnect failures.
+      }
+      this.sourceNode = null;
+    }
+
+    this.sourceNode = this.audioContext.createMediaStreamSource(stream);
+
+    if (!this.analyser) {
+      this.analyser = this.audioContext.createAnalyser();
+      this.analyser.fftSize = 2048;
+      this.timeDomainData = new Uint8Array(this.analyser.fftSize);
+    }
+
+    this.sourceNode.connect(this.analyser);
+
+    if (!this.vadTimer) {
+      this.vadTimer = setInterval(() => this.tickVad(), 60);
+    }
+  }
+
+  isPttBlockedBySource() {
+    return this.source === 'interview_tab';
+  }
+
+  isPttBlocking() {
+    if (!this.pttEnabled) {
+      return false;
+    }
+
+    if (this.isPttBlockedBySource()) {
+      return false;
+    }
+
+    return !this.pttPressed;
+  }
+
+  startRecorder() {
+    if (!this.currentStream) {
+      return;
+    }
+
+    if (this.recorder) {
       return;
     }
 
     this.pendingChunks = [];
     this.shouldEmitOnStop = false;
 
-    this.recorder = new MediaRecorder(
-      this.stream,
-      this.mimeType ? { mimeType: this.mimeType } : undefined,
-    );
-    this.activeMimeType = this.recorder.mimeType || this.mimeType || 'audio/webm';
+    const recorder = createRecorder(this.currentStream);
+    this.recorder = recorder;
+    this.activeMimeType = recorder.mimeType || this.mimeType || 'audio/webm';
 
-    this.recorder.addEventListener('dataavailable', (event) => {
+    recorder.addEventListener('dataavailable', (event) => {
       if (event.data && event.data.size > 0) {
         this.pendingChunks.push(event.data);
       }
     });
 
-    this.recorder.addEventListener('stop', async () => {
+    recorder.addEventListener('stop', async () => {
       const startedAtMs = this.recordingStartedAtMs;
       const durationMs = Math.max(0, Date.now() - startedAtMs);
       const shouldEmit = this.shouldEmitOnStop;
 
       const chunks = this.pendingChunks;
       this.pendingChunks = [];
-      this.recorder = null;
+      if (this.recorder === recorder) {
+        this.recorder = null;
+      }
 
       if (!shouldEmit || durationMs < this.minEmitMs || chunks.length === 0) {
         this.restartIfNeeded();
@@ -190,6 +401,7 @@ export class AudioEngine extends EventTarget {
           detail: {
             utteranceId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
             mime: this.activeMimeType,
+            source: this.source,
             durationMs,
             capturedAtMs: Date.now(),
             audioBuffer,
@@ -201,7 +413,7 @@ export class AudioEngine extends EventTarget {
     });
 
     this.recordingStartedAtMs = Date.now();
-    this.recorder.start();
+    recorder.start();
   }
 
   stopRecorder({ emit, reason }) {
@@ -220,7 +432,7 @@ export class AudioEngine extends EventTarget {
       return;
     }
 
-    if (this.pttEnabled) {
+    if (this.pttEnabled && !this.isPttBlockedBySource()) {
       return;
     }
 
@@ -262,10 +474,8 @@ export class AudioEngine extends EventTarget {
       return;
     }
 
-    if (this.pttEnabled) {
-      if (!this.pttPressed) {
-        return;
-      }
+    if (this.isPttBlocking()) {
+      return;
     }
 
     this.startRecorder();
